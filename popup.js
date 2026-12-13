@@ -323,6 +323,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // ---------- Inicialização ----------
 
     async function iniciar() {
+        chrome.runtime.sendMessage({ acao: 'funil', tipo: 'popup_aberto' }).catch(() => {});
         const dados = await chrome.storage.local.get([
             'emailUsuario', 'tokenSessao', 'verificacaoPendente',
             'ativo', 'vencimento', 'codigoIndicacao', 'indicacoesRecompensadas', 'oferta',

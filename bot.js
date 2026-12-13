@@ -972,6 +972,8 @@
     const VIDA_CORPO_MS = 28000; // o corpo fica 30 s no chão (TEMPO_CHAO_MS do jogo); margem de 2 s
     const BOLA_POR_ARQUIVO = { 'ball-poke': 1, 'ball-great': 2, 'ball-super': 3, 'ball-ultra': 4, 'ball-beast': 5 };
     const corposNoChao = []; // { slot, nome, ate, tentativas }, um por evento "morte"
+    // O que o bot fez por você (aparece no aviso de fim do teste). O content.js soma no chrome.storage.
+    const estatisticas = { capturas: 0, bosses: 0, minutos: 0 };
     let bolaNoAr = null; // { corpo, limite }: arremesso esperando a resposta do servidor
     let proximaBolaEm = 0;
     let cicloCaptura = null;
@@ -1030,6 +1032,7 @@
                 // pokémon fugiu; nos dois casos o corpo saiu do chão e não precisa de outra bola.
                 for (let i = corposNoChao.length - 1; i >= 0; i--) if (corposNoChao[i].slot === e.slot) corposNoChao.splice(i, 1);
                 if (bolaNoAr && e.slot === bolaNoAr.corpo.slot) {
+                    if (e.sucesso) estatisticas.capturas++;
                     bolaNoAr = null;
                     proximaBolaEm = Date.now() + ESPERA_ENTRE_BOLAS;
                 }
@@ -1358,6 +1361,7 @@
             }
             const comecou = await aguardar(() => jogo.lutandoBoss(), 15000, 250);
             if (!comecou) console.warn(`[Bot Pokeidle] Auto Boss: cliquei em desafiar, mas a luta não começou em 15 s (${chave}).`);
+            else estatisticas.bosses++;
         } finally {
             if (abriu && jogo.modalAberto()) await jogo.fecharModal();
         }
@@ -1732,6 +1736,18 @@
         new Automacao({ idBotao: 'btn-auto-boss', idTempo: 'input-tempo-boss', tempoPadrao: 300, executar: executarAutoBoss }),
     ];
 
+    // A cada minuto: conta o minuto se alguma automação está ligada e manda o acumulado para o content.js
+    const timerEstatisticas = setInterval(() => {
+        if (encerrado) return;
+        const trabalhando = (automacoes.some((a) => a.ligada) || cicloCaptura !== null) && !jogo.sessaoPausada();
+        if (trabalhando) estatisticas.minutos++;
+        if (!estatisticas.minutos && !estatisticas.capturas && !estatisticas.bosses) return;
+        enviarParaExtensao({ acao: 'botEstatisticas', ...estatisticas });
+        estatisticas.capturas = 0;
+        estatisticas.bosses = 0;
+        estatisticas.minutos = 0;
+    }, 60 * 1000);
+
     // =====================================================================
     // Configurações persistentes (via content.js -> chrome.storage.local)
     // =====================================================================
@@ -1808,6 +1824,7 @@
         relogio.encerrar();
         clearInterval(timerEspelhos);
         clearInterval(timerRelatorio);
+        clearInterval(timerEstatisticas);
         espelhos.forEach((esp) => esp.encerrar());
         observadorTamanho.disconnect();
         observadorBoss.disconnect();

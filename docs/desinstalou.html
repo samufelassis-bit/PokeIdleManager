@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Pokeidle Bot removido</title>
+<style>
+  :root { --fundo: #0f172a; --caixa: #111c33; --borda: #1e3a5f; --texto: #e2e8f0; --fraco: #94a3b8; --verde: #22c55e; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px;
+    background: var(--fundo); color: var(--texto); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Arial, sans-serif; }
+  main { width: 100%; max-width: 460px; background: var(--caixa); border: 1px solid var(--borda); border-radius: 14px; padding: 24px; }
+  .topo { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  .topo img { width: 32px; height: 32px; border-radius: 7px; }
+  .topo span { color: #86efac; font-weight: 600; font-size: 13px; }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  p { margin: 0 0 16px; color: var(--fraco); }
+  fieldset { border: 0; padding: 0; margin: 0 0 14px; display: grid; gap: 8px; }
+  label.opcao { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--borda);
+    border-radius: 9px; cursor: pointer; }
+  label.opcao:has(input:checked) { border-color: var(--verde); background: rgba(34,197,94,.08); }
+  input[type=radio] { accent-color: var(--verde); width: 16px; height: 16px; margin: 0; }
+  textarea { width: 100%; min-height: 80px; resize: vertical; padding: 10px; border-radius: 9px; border: 1px solid var(--borda);
+    background: var(--fundo); color: var(--texto); font: inherit; margin-bottom: 14px; }
+  button { width: 100%; padding: 12px; border: 0; border-radius: 9px; background: var(--verde); color: #052e16;
+    font: 700 15px system-ui, -apple-system, "Segoe UI", Arial, sans-serif; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  .obrigado { text-align: center; }
+  .obrigado b { display: block; font-size: 18px; color: var(--texto); margin-bottom: 6px; }
+  .erro { color: #fca5a5; font-size: 13px; margin: 10px 0 0; }
+  small { display: block; margin-top: 14px; color: #64748b; font-size: 12px; text-align: center; }
+</style>
+</head>
+<body>
+<main>
+  <div class="topo"><img src="icone.png" alt=""><span>Pokeidle Bot</span></div>
+
+  <form id="pesquisa">
+    <h1>O Pokeidle Bot foi removido</h1>
+    <p>Pode contar por quê? É um clique e me ajuda muito a melhorar o bot.</p>
+    <fieldset>
+      <legend hidden>Motivo</legend>
+      <label class="opcao"><input type="radio" name="motivo" value="caro"> Achei caro</label>
+      <label class="opcao"><input type="radio" name="motivo" value="nao_funcionou"> Não funcionou direito</label>
+      <label class="opcao"><input type="radio" name="motivo" value="so_testando"> Só queria testar</label>
+      <label class="opcao"><input type="radio" name="motivo" value="atrapalhou"> Atrapalhou o jogo ou deixou o PC lento</label>
+      <label class="opcao"><input type="radio" name="motivo" value="parei_de_jogar"> Parei de jogar o Pokeidle</label>
+      <label class="opcao"><input type="radio" name="motivo" value="outro"> Outro motivo</label>
+    </fieldset>
+    <textarea id="comentario" maxlength="500" placeholder="Quer contar mais? (opcional)"></textarea>
+    <button type="submit" id="enviar" disabled>Enviar</button>
+    <p class="erro" id="erro" hidden></p>
+    <small>A resposta é anônima: vai só o motivo, o comentário e um número aleatório da instalação.</small>
+  </form>
+
+  <div class="obrigado" id="obrigado" hidden>
+    <b>Obrigado pela resposta!</b>
+    <p>Se mudar de ideia, o Pokeidle Bot continua na Chrome Web Store.</p>
+  </div>
+</main>
+
+<script>
+  (function () {
+    var URL_EVENTOS = 'https://fcigdnmvbaxwyjmyobvn.supabase.co/functions/v1/eventos';
+    var CHAVE_PUBLICA = 'sb_publishable_WuCewm2dUr_ZuzZ05T6pKw_bdPuEd9v';
+    var params = new URLSearchParams(location.search);
+    var instalacao = /^[0-9a-f-]{36}$/.test(params.get('i') || '') ? params.get('i') : (crypto.randomUUID ? crypto.randomUUID() : '');
+    var versao = params.get('v') || '';
+    var form = document.getElementById('pesquisa');
+    var botao = document.getElementById('enviar');
+    var erro = document.getElementById('erro');
+
+    form.addEventListener('change', function () { botao.disabled = !form.querySelector('input[name=motivo]:checked'); });
+
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var marcado = form.querySelector('input[name=motivo]:checked');
+      if (!marcado) return;
+      botao.disabled = true;
+      erro.hidden = true;
+      fetch(URL_EVENTOS, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', apikey: CHAVE_PUBLICA },
+        body: JSON.stringify({
+          tipo: 'desinstalou', instalacao: instalacao, versao: versao, motivo: marcado.value,
+          comentario: document.getElementById('comentario').value,
+          fuso: (Intl.DateTimeFormat().resolvedOptions().timeZone || null), idioma: navigator.language || null,
+        }),
+      }).then(function (r) { return r.json(); }).then(function (r) {
+        if (!r || !r.sucesso) throw new Error();
+        form.hidden = true;
+        document.getElementById('obrigado').hidden = false;
+      }).catch(function () {
+        botao.disabled = false;
+        erro.textContent = 'Não consegui enviar agora. Tente de novo em instantes.';
+        erro.hidden = false;
+      });
+    });
+  })();
+</script>
+</body>
+</html>

@@ -44,7 +44,7 @@
 
     async function avaliar() {
         try {
-            const dados = await chrome.storage.local.get(CHAVES_LICENCA);
+            const dados = await chrome.storage.local.get([...CHAVES_LICENCA, 'estatisticasBot']);
             aplicar(licencaValida(dados));
             atualizarAviso(dados);
         } catch {
@@ -54,11 +54,16 @@
 
     // ---- Aviso na tela do jogo: licença vencida ou teste acabando, com a oferta da conta ----
     // Fica num Shadow DOM para o CSS do jogo e o nosso não se misturarem.
-    const CHAVES_LICENCA = ['ativo', 'vencimento', 'emailUsuario', 'tokenSessao', 'oferta', 'avisoFechadoAte'];
+    const CHAVES_LICENCA = ['ativo', 'vencimento', 'emailUsuario', 'tokenSessao', 'oferta', 'assinante', 'avisoFechadoAte'];
     const ID_AVISO = 'pokeidle-bot-aviso';
     const PRECO_NORMAL = 14.9;
-    const ESCONDER_AVISO_MS = 6 * 60 * 60 * 1000; // "Agora não" esconde por 6 horas
+    const SEIS_HORAS_MS = 6 * 60 * 60 * 1000;
     const AVISAR_ANTES_MS = UM_DIA_MS;            // teste acabando: avisa nas últimas 24 h
+    const RENOVAR_ANTES_MS = 2 * UM_DIA_MS;       // assinante: avisa nos últimos 2 dias
+    // "Agora não" / × esconde por: 6 h quando há oferta com prazo; 1 dia nos avisos sem oferta
+    const ESCONDER_POR = { vencido_oferta: SEIS_HORAS_MS, teste_acabando: SEIS_HORAS_MS, vencido: UM_DIA_MS, renovacao: UM_DIA_MS };
+    let variante = null; // variante do aviso na tela (para os eventos)
+    let elEstatisticas = null; // linha "o bot já fez por você", atualizada sem redesenhar o aviso
 
     const moeda = (v) => Number(v).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
     const dataHora = (d) => d.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
@@ -78,6 +83,19 @@
         return `em ${Math.max(1, Math.ceil(ms / 60000))} min`;
     }
 
+    /** "Até agora o bot fez por você: 12 h de caça, 85 pokémon capturados e 3 bosses." ou null. */
+    function textoEstatisticas(e) {
+        const minutos = Number(e?.minutos) || 0;
+        if (minutos < 10) return null; // pouco uso: não vale mostrar
+        const capturas = Number(e.capturas) || 0;
+        const bosses = Number(e.bosses) || 0;
+        const partes = [minutos >= 60 ? `${Math.floor(minutos / 60)} h de caça` : `${minutos} min de caça`];
+        if (capturas) partes.push(`${capturas.toLocaleString('pt-BR')} ${capturas === 1 ? 'pokémon capturado' : 'pokémon capturados'}`);
+        if (bosses) partes.push(`${bosses} ${bosses === 1 ? 'boss' : 'bosses'}`);
+        const lista = partes.length > 1 ? `${partes.slice(0, -1).join(', ')} e ${partes.at(-1)}` : partes[0];
+        return `Até agora o bot fez por você: ${lista}.`;
+    }
+
     /** O que o aviso deve mostrar agora, ou null para não mostrar nada. */
     function conteudoDoAviso(d) {
         if (!d.emailUsuario || !d.tokenSessao) return null; // sem conta conectada: o popup cuida disso
@@ -86,30 +104,60 @@
         const preco = oferta ? oferta.preco : PRECO_NORMAL;
         const riscado = oferta ? moeda(PRECO_NORMAL) : null;
         const botao = `Assinar por ${moeda(preco)}`;
+        const estatisticas = textoEstatisticas(d.estatisticasBot);
 
         if (!licencaValida(d)) {
             return oferta
                 ? {
+                    variante: 'vencido_oferta',
                     titulo: 'Seu bot está esperando',
                     texto: `O seu acesso acabou, mas separei um preço especial para você voltar: ${moeda(preco)} no 1º mês, sem cupom. Termina ${daquiA(oferta.ate)} (${dataHora(oferta.ate)}).`,
-                    riscado, preco: moeda(preco), botao,
+                    riscado, preco: moeda(preco), botao, estatisticas,
                 }
                 : {
+                    variante: 'vencido',
                     titulo: 'Sua licença do Pokeidle Bot acabou',
                     texto: 'O bot está pausado. Renove para ele voltar a caçar, capturar e comprar por você.',
-                    riscado: null, preco: `${moeda(preco)} / mês`, botao,
+                    riscado: null, preco: `${moeda(preco)} / mês`, botao, estatisticas,
                 };
         }
 
         const fim = d.vencimento ? new Date(d.vencimento) : null;
-        if (oferta && fim && fim > Date.now() && fim - Date.now() < AVISAR_ANTES_MS) {
+        const falta = fim ? fim - Date.now() : NaN;
+        if (oferta && falta > 0 && falta < AVISAR_ANTES_MS) {
             return {
+                variante: 'teste_acabando',
                 titulo: `Seu teste acaba ${daquiA(fim)}`,
                 texto: `Para o bot não parar, continue por ${moeda(preco)} no 1º mês. Sem cupom: o desconto já está na sua conta.`,
-                riscado, preco: moeda(preco), botao,
+                riscado, preco: moeda(preco), botao, estatisticas,
+            };
+        }
+        if (d.assinante && falta > 0 && falta < RENOVAR_ANTES_MS) {
+            return {
+                variante: 'renovacao',
+                titulo: `Sua assinatura vence ${daquiA(fim)}`,
+                texto: `Renove agora para o bot não parar em ${dataHora(fim)}. O novo mês se soma aos dias que ainda faltam.`,
+                riscado: null, preco: `${moeda(PRECO_NORMAL)} / mês`, botao: `Renovar por ${moeda(PRECO_NORMAL)}`, estatisticas: null,
             };
         }
         return null;
+    }
+
+    /** Evento do aviso para o servidor (via background, que põe a sessão da conta). */
+    function registrarEvento(tipo, varianteDoAviso) {
+        try {
+            chrome.runtime.sendMessage({ acao: 'eventoAviso', tipo, variante: varianteDoAviso }).catch(() => {});
+        } catch { /* contexto invalidado */ }
+    }
+
+    /** "Apareceu" vale uma vez por variante a cada 6 h, mesmo com várias abas do jogo abertas. */
+    async function registrarAvisoMostrado(varianteDoAviso) {
+        try {
+            const { avisoMostradoEm = {} } = await chrome.storage.local.get('avisoMostradoEm');
+            if (Date.now() - (avisoMostradoEm[varianteDoAviso] || 0) < SEIS_HORAS_MS) return;
+            await chrome.storage.local.set({ avisoMostradoEm: { ...avisoMostradoEm, [varianteDoAviso]: Date.now() } });
+            registrarEvento('aviso_mostrado', varianteDoAviso);
+        } catch { /* contexto invalidado */ }
     }
 
     const CSS_AVISO = `
@@ -134,6 +182,9 @@
         .depois { display: block; margin: 8px auto 0; background: none; border: 0; color: #93c5fd; font-size: 12px;
             text-decoration: underline; cursor: pointer; }
         .erro { color: #fca5a5; margin: 8px 0 0; font-size: 12px; }
+        .feito { background: rgba(34,197,94,.12); border-left: 3px solid #22c55e; border-radius: 4px; padding: 6px 8px;
+            color: #bbf7d0; font-size: 12px; }
+        .feito[hidden] { display: none; }
     `;
 
     function criar(tag, classe, texto) {
@@ -145,12 +196,15 @@
 
     async function esconderAviso() {
         document.getElementById(ID_AVISO)?.remove();
+        elEstatisticas = null;
+        registrarEvento('aviso_fechado', variante);
         try {
-            await chrome.storage.local.set({ avisoFechadoAte: Date.now() + ESCONDER_AVISO_MS });
+            await chrome.storage.local.set({ avisoFechadoAte: Date.now() + (ESCONDER_POR[variante] || SEIS_HORAS_MS) });
         } catch { /* contexto invalidado */ }
     }
 
     async function abrirPagamento(botao, caixa) {
+        registrarEvento('aviso_clicado', variante);
         caixa.querySelector('.erro')?.remove();
         const textoOriginal = botao.textContent;
         botao.disabled = true;
@@ -169,11 +223,19 @@
     function atualizarAviso(dados) {
         const conteudo = conteudoDoAviso(dados);
         let host = document.getElementById(ID_AVISO);
-        if (!conteudo) { host?.remove(); return; }
+        if (!conteudo) { host?.remove(); elEstatisticas = null; return; }
 
-        const assinatura = JSON.stringify(conteudo);
-        if (host?.dataset.conteudo === assinatura) return; // nada mudou: não redesenha
+        // As estatísticas mudam a cada minuto: atualizam o texto sem redesenhar o aviso
+        const { estatisticas, ...fixo } = conteudo;
+        const assinatura = JSON.stringify(fixo);
+        if (host?.dataset.conteudo === assinatura && elEstatisticas) {
+            elEstatisticas.textContent = estatisticas || '';
+            elEstatisticas.hidden = !estatisticas;
+            return;
+        }
         host?.remove();
+        variante = conteudo.variante;
+        registrarAvisoMostrado(variante);
 
         host = document.createElement('div');
         host.id = ID_AVISO;
@@ -203,7 +265,10 @@
         const depois = criar('button', 'depois', 'Agora não');
         depois.addEventListener('click', esconderAviso);
 
-        caixa.append(topo, criar('h2', null, conteudo.titulo), criar('p', null, conteudo.texto), preco, assinar, depois);
+        elEstatisticas = criar('p', 'feito', estatisticas || '');
+        elEstatisticas.hidden = !estatisticas;
+
+        caixa.append(topo, criar('h2', null, conteudo.titulo), criar('p', null, conteudo.texto), elEstatisticas, preco, assinar, depois);
         sombra.appendChild(caixa);
         (document.body || document.documentElement).appendChild(host);
     }
@@ -251,6 +316,17 @@
                 );
             } else if (evento.data.acao === 'botSalvarConfig') {
                 await chrome.storage.local.set({ [CHAVE_CONFIG]: sanitizarConfig(evento.data.config) });
+            } else if (evento.data.acao === 'botEstatisticas') {
+                // Soma o que o bot fez no último minuto (a página não é confiável: inteiros pequenos)
+                const parcela = (v, max) => { const n = Number.parseInt(v, 10); return Number.isFinite(n) && n >= 0 && n <= max ? n : 0; };
+                const { estatisticasBot: e = {} } = await chrome.storage.local.get('estatisticasBot');
+                await chrome.storage.local.set({
+                    estatisticasBot: {
+                        minutos: (Number(e.minutos) || 0) + parcela(evento.data.minutos, 5),
+                        capturas: (Number(e.capturas) || 0) + parcela(evento.data.capturas, 200),
+                        bosses: (Number(e.bosses) || 0) + parcela(evento.data.bosses, 20),
+                    },
+                });
             } else if (evento.data.acao === 'botStatusHunt') {
                 // O bot conferiu na página se a extensão "/hunt for PokeIdle" está instalada
                 await chrome.storage.local.set({ huntInstalado: evento.data.instalada === true, huntVerificadoEm: Date.now() });
@@ -266,4 +342,7 @@
 
     avaliar();
     setInterval(avaliar, 60 * 1000); // reavalia a validade local
+    try {
+        chrome.runtime.sendMessage({ acao: 'funil', tipo: 'jogo_aberto' }).catch(() => {});
+    } catch { /* contexto invalidado */ }
 })();

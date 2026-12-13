@@ -27,14 +27,90 @@ async function verificarEmSegundoPlano() {
     }
 }
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener(async ({ reason }) => {
     agendarVerificacao();
     verificarEmSegundoPlano();
+    definirPaginaDeDesinstalacao();
+    if (reason === 'install') {
+        registrarFunil('instalado');
+    } else if (reason === 'update') {
+        // Quem já usava não entra no funil de instalação: o popup e o jogo já foram abertos antes
+        await chrome.storage.local.set({ funil_popup_aberto: true, funil_jogo_aberto: true });
+    }
+    if (reason === 'install' || reason === 'update') injetarNasAbasDoJogo();
 });
 
 chrome.runtime.onStartup.addListener(() => {
     agendarVerificacao();
     verificarEmSegundoPlano();
+    definirPaginaDeDesinstalacao();
+});
+
+// ---------------------------------------------------------------- Abas do jogo já abertas
+// Depois de instalar ou atualizar, as abas abertas antes ficam sem o content.js novo (o Chrome só
+// coloca nas páginas carregadas depois). Ele entra nelas agora, sem precisar recarregar.
+const ABAS_DO_JOGO = ['https://pokeidle.io/*', 'https://*.pokeidle.io/*'];
+
+async function injetarNasAbasDoJogo() {
+    try {
+        const abas = await chrome.tabs.query({ url: ABAS_DO_JOGO });
+        for (const aba of abas) {
+            chrome.scripting.executeScript({ target: { tabId: aba.id }, files: ['content.js'] }).catch(() => {});
+        }
+    } catch {
+        /* sem abas do jogo ou sem permissão: o content.js entra quando a página recarregar */
+    }
+}
+
+// ---------------------------------------------------------------- Funil e página de desinstalação
+const PAGINA_DESINSTALACAO = 'https://samufelassis-bit.github.io/PokeIdleManager/docs/desinstalou.html';
+
+async function dadosDoAmbiente() {
+    let so = null;
+    try { so = (await chrome.runtime.getPlatformInfo()).os; } catch { /* indisponível */ }
+    return {
+        instalacao: await obterIdInstalacao(),
+        versao: chrome.runtime.getManifest().version,
+        fuso: Intl.DateTimeFormat().resolvedOptions().timeZone || null,
+        idioma: chrome.i18n.getUILanguage(),
+        so,
+    };
+}
+
+/** Abre a pesquisa "por que desinstalou?" quando a extensão for removida. */
+async function definirPaginaDeDesinstalacao() {
+    try {
+        const { instalacao, versao } = await dadosDoAmbiente();
+        await chrome.runtime.setUninstallURL(`${PAGINA_DESINSTALACAO}?i=${instalacao}&v=${encodeURIComponent(versao)}`);
+    } catch { /* fica sem a página */ }
+}
+
+/** Funil anônimo (instalado, popup_aberto, jogo_aberto): cada etapa uma vez por instalação. */
+async function registrarFunil(tipo) {
+    const chave = `funil_${tipo}`;
+    try {
+        if ((await chrome.storage.local.get(chave))[chave]) return;
+        const resposta = await Api.registrarEvento({ tipo, ...(await dadosDoAmbiente()) });
+        if (resposta?.sucesso) await chrome.storage.local.set({ [chave]: true });
+    } catch { /* sem conexão: tenta na próxima vez */ }
+}
+
+/** Evento do aviso no jogo (apareceu, fechou, clicou), com a sessão da conta. */
+async function registrarEventoDoAviso(tipo, variante) {
+    try {
+        const { emailUsuario, tokenSessao } = await chrome.storage.local.get(['emailUsuario', 'tokenSessao']);
+        if (!emailUsuario || !tokenSessao) return;
+        await Api.registrarEvento({ tipo, variante, email: emailUsuario, token: tokenSessao, ...(await dadosDoAmbiente()) });
+    } catch { /* evento perdido: não atrapalha o jogo */ }
+}
+
+const FUNIL_PERMITIDO = ['popup_aberto', 'jogo_aberto'];
+const EVENTOS_DO_AVISO = ['aviso_mostrado', 'aviso_fechado', 'aviso_clicado'];
+
+chrome.runtime.onMessage.addListener((msg) => {
+    if (msg?.acao === 'funil' && FUNIL_PERMITIDO.includes(msg.tipo)) registrarFunil(msg.tipo);
+    else if (msg?.acao === 'eventoAviso' && EVENTOS_DO_AVISO.includes(msg.tipo)) registrarEventoDoAviso(msg.tipo, String(msg.variante || ''));
+    return false;
 });
 
 chrome.alarms.onAlarm.addListener((alarme) => {

@@ -32,7 +32,20 @@ const Api = {
             corpo: { email, codigo, codigo_indicacao: codigoIndicacao || undefined, id_navegador: await obterIdNavegador() },
         }),
     sair: (email, token) => Api.requisitar('clever-worker', { corpo: { email, token, acao: 'sair' } }),
+    registrarEvento: (dados) => Api.requisitar('eventos', { corpo: dados }),
 };
+
+/**
+ * ID aleatório desta instalação da extensão (some ao desinstalar: reinstalar gera outro).
+ * Vai nos eventos do funil e na página de desinstalação; o servidor guarda só o hash.
+ */
+async function obterIdInstalacao() {
+    const { idInstalacao } = await chrome.storage.local.get('idInstalacao');
+    if (FORMATO_ID_NAVEGADOR.test(idInstalacao || '')) return idInstalacao;
+    const novo = crypto.randomUUID();
+    await chrome.storage.local.set({ idInstalacao: novo });
+    return novo;
+}
 
 const FORMATO_ID_NAVEGADOR = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -75,7 +88,7 @@ async function salvarSessao({ email, token, ativo, vencimento, codigo_indicacao 
 /** Apaga a sessão local (o bot para na hora, via storage.onChanged no content.js). */
 async function limparSessao() {
     await chrome.storage.local.set({ ativo: false, vencimento: null });
-    await chrome.storage.local.remove(['tokenSessao', 'codigoIndicacao', 'indicacoesRecompensadas', 'oferta']);
+    await chrome.storage.local.remove(['tokenSessao', 'codigoIndicacao', 'indicacoesRecompensadas', 'oferta', 'assinante']);
 }
 
 /**
@@ -104,8 +117,9 @@ async function verificarLicenca(email, token) {
     const codigoIndicacao = (resposta && resposta.codigo_indicacao) || salvo.codigoIndicacao || null;
     const indicacoesRecompensadas = Number((resposta && resposta.indicacoes_recompensadas) || 0);
     const oferta = lerOferta(resposta && resposta.oferta);
+    const assinante = Boolean(resposta && resposta.assinante); // já pagou alguma vez (aviso de renovação)
 
-    await chrome.storage.local.set({ ativo, vencimento, codigoIndicacao, indicacoesRecompensadas, oferta });
+    await chrome.storage.local.set({ ativo, vencimento, codigoIndicacao, indicacoesRecompensadas, oferta, assinante });
     return { ativo, vencimento, codigoIndicacao, indicacoesRecompensadas, oferta, sessaoInvalida: false };
 }
 
