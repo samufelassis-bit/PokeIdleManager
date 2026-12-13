@@ -260,7 +260,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const { emailUsuario } = await chrome.storage.local.get('emailUsuario');
         if (!emailUsuario) return;
         try {
-            const data = await Api.criarPagamento(emailUsuario);
+            const data = await Api.criarPagamento(emailUsuario, 'popup');
             const checkout = urlHttpsSegura(data.checkout_url);
             if (data.sucesso && checkout) {
                 chrome.tabs.create({ url: checkout });

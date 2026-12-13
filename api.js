@@ -22,7 +22,7 @@ const Api = {
         }
     },
 
-    criarPagamento: (email) => Api.requisitar('criar-pagamento', { corpo: { email } }),
+    criarPagamento: (email, origem) => Api.requisitar('criar-pagamento', { corpo: { email, origem } }),
     sincronizarCompras: (email, token) => Api.requisitar('sincronizar-compras', { corpo: { email, token } }),
 
     enviarCodigo: (email, codigoIndicacao) =>

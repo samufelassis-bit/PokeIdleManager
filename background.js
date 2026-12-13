@@ -84,7 +84,7 @@ chrome.runtime.onMessage.addListener((msg, remetente, responder) => {
         try {
             const { emailUsuario } = await chrome.storage.local.get('emailUsuario');
             if (!emailUsuario) return responder({ ok: false, mensagem: 'Entre com o seu e-mail no ícone da extensão.' });
-            const data = await Api.criarPagamento(emailUsuario);
+            const data = await Api.criarPagamento(emailUsuario, 'aviso_jogo');
             const url = typeof data.checkout_url === 'string' && data.checkout_url.startsWith('https://') ? data.checkout_url : null;
             if (!data.sucesso || !url) return responder({ ok: false, mensagem: data.mensagem || 'Não consegui gerar o pagamento. Tente de novo.' });
             await chrome.tabs.create({ url, index: remetente.tab.index + 1 });

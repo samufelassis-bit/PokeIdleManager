@@ -961,11 +961,19 @@
     // "Proximidade para Capturar" manda ({ t: 'ball.throw', ballId, slot }). Assim:
     //  - funciona no Modo Economia, em que o jogo não monta a lista (a cena fica desligada);
     //  - cada morte vira UM arremesso, e o slot reaproveitado pelo próximo pokémon não atrapalha.
-    const ESPERA_ARREMESSO = 1000; // entre um arremesso e outro
-    const ESPERA_FILA = 100; // de quanto em quanto tempo olha a fila vazia
+    // Cada arremesso espera a resposta do servidor (evento "bola" no mesmo slot) antes do próximo. Se ela
+    // não vem (o servidor ignora a bola quando outra ainda está no ar) ou vem um "erro", o corpo volta
+    // para a frente da fila e o bot tenta de novo enquanto ele estiver no chão.
+    const ESPERA_ENTRE_BOLAS = 250; // depois da resposta do servidor, antes da próxima bola
+    const ESPERA_RESPOSTA = 1500; // sem o evento "bola" nesse tempo, a bola foi ignorada: tenta de novo
+    const ESPERA_APOS_ERRO = 600; // o servidor recusou: espera um pouco antes de repetir
+    const MAX_TENTATIVAS = 6; // por corpo
+    const ESPERA_FILA = 100; // de quanto em quanto tempo olha a fila
     const VIDA_CORPO_MS = 28000; // o corpo fica 30 s no chão (TEMPO_CHAO_MS do jogo); margem de 2 s
     const BOLA_POR_ARQUIVO = { 'ball-poke': 1, 'ball-great': 2, 'ball-super': 3, 'ball-ultra': 4, 'ball-beast': 5 };
-    const corposNoChao = []; // { slot, nome, ate }, um por evento "morte"
+    const corposNoChao = []; // { slot, nome, ate, tentativas }, um por evento "morte"
+    let bolaNoAr = null; // { corpo, limite }: arremesso esperando a resposta do servidor
+    let proximaBolaEm = 0;
     let cicloCaptura = null;
     let conexaoJogo = null;
     let bolaLembrada = 1;
@@ -1006,18 +1014,38 @@
     function aoMensagemDoJogo(ev) {
         if (typeof ev.data !== 'string') return;
         const ehErro = ev.data.includes('"t":"erro"');
-        if (!ehErro && !(cicloCaptura && ev.data.includes('"morte"'))) return; // o resto não interessa: nem abre o JSON
+        const interessa = cicloCaptura && (ev.data.includes('"morte"') || ev.data.includes('"bola"'));
+        if (!ehErro && !interessa) return; // o resto não interessa: nem abre o JSON
         let m;
         try { m = JSON.parse(ev.data); } catch { return; }
         if (m.t === 'erro') {
             ultimoErroDoJogo = { quando: Date.now(), texto: String(m.msg || m.chave || '').slice(0, 140) };
+            if (bolaNoAr) devolverCorpo(ESPERA_APOS_ERRO); // pode ser a bola recusada: tenta de novo
             return;
         }
         if (m.t !== 'batalha' || !Array.isArray(m.ev)) return;
         for (const e of m.ev) {
+            if (e.k === 'bola') {
+                // Uma bola caiu nesse slot (do bot, do jogador ou da auto-ball do jogo): capturou ou o
+                // pokémon fugiu; nos dois casos o corpo saiu do chão e não precisa de outra bola.
+                for (let i = corposNoChao.length - 1; i >= 0; i--) if (corposNoChao[i].slot === e.slot) corposNoChao.splice(i, 1);
+                if (bolaNoAr && e.slot === bolaNoAr.corpo.slot) {
+                    bolaNoAr = null;
+                    proximaBolaEm = Date.now() + ESPERA_ENTRE_BOLAS;
+                }
+                continue;
+            }
             if (e.k !== 'morte' || e.quem !== 'selvagem' || e.safari || e.slot == null) continue;
-            corposNoChao.push({ slot: e.slot, nome: e.nome, ate: Date.now() + VIDA_CORPO_MS });
+            corposNoChao.push({ slot: e.slot, nome: e.nome, ate: Date.now() + VIDA_CORPO_MS, tentativas: 0 });
         }
+    }
+
+    /** A bola no ar não foi aceita: o corpo volta para a frente da fila, se ainda der tempo. */
+    function devolverCorpo(espera) {
+        const { corpo } = bolaNoAr;
+        bolaNoAr = null;
+        proximaBolaEm = Date.now() + espera;
+        if (corpo.tentativas < MAX_TENTATIVAS && corpo.ate > Date.now()) corposNoChao.unshift(corpo);
     }
 
     // A conexão do jogo fica numa variável interna dele: o bot pega a instância no próximo envio
@@ -1042,10 +1070,17 @@
     /** Joga uma bola no próximo corpo da fila. Devolve true se jogou. */
     function arremessar() {
         const agora = Date.now();
+        if (bolaNoAr) {
+            if (agora < bolaNoAr.limite) return false; // ainda esperando a resposta do servidor
+            devolverCorpo(0); // sem resposta: a bola foi ignorada
+        }
+        if (agora < proximaBolaEm) return false;
         while (corposNoChao.length && corposNoChao[0].ate < agora) corposNoChao.shift(); // corpo já sumiu
         if (!corposNoChao.length || conexaoJogo?.readyState !== WebSocket.OPEN) return false;
         const corpo = corposNoChao.shift();
+        corpo.tentativas++;
         const ballId = bolaEscolhida();
+        bolaNoAr = { corpo, limite: agora + ESPERA_RESPOSTA };
         conexaoJogo.send(JSON.stringify({ t: 'ball.throw', ballId, slot: corpo.slot }));
         return true;
     }
@@ -1057,13 +1092,14 @@
         (async () => {
             while (cicloCaptura === ciclo && !encerrado) {
                 bolaEscolhida(); // mantém a bola lembrada em dia enquanto a lista do jogo aparece
-                const jogou = !jogo.sessaoPausada() && arremessar();
-                await sleep(jogou ? ESPERA_ARREMESSO : ESPERA_FILA);
+                if (!jogo.sessaoPausada()) arremessar();
+                await sleep(ESPERA_FILA);
             }
         })();
     }
     function desligarCaptura() {
         cicloCaptura = null;
+        bolaNoAr = null;
         corposNoChao.length = 0;
         atualizarBotaoCaptura();
     }
