@@ -14,6 +14,7 @@
     const SEL = {
         // Painel da extensão "/hunt for PokeIdle"
         botaoHunt: 'button.pih-btn.pih-barra',
+        caixaHunt: '.pih-painel',
         painelHunt: '.pih-tab',
         painelRegioes: '.pih-regioes',
         itensRegiao: '.pih-regioes [data-regiao]',
@@ -21,10 +22,10 @@
         fecharHunt: '.pih-painel [data-acao="fechar"]',
         botaoOrdem: '.pih-seg button[data-ordem]',
         melhorPokemon: '.pih-top .pih-hunt b',
-        dimensao: '.pih-dim',
+        // Região da melhor hunt ("Outland · Nv 150"). A classe .pih-dim sozinha também aparece em outros pontos do painel
+        dimensao: '.pih-melhor .pih-dim, .pih-top .pih-hunt small',
 
         // Jogo
-        slider: '#auto-limiar input[type="range"]',
         hudHunt: '#hud-hunt',
         irCentro: '#ir-centro',
         botaoMapa: 'button[data-modal="mapa"]',
@@ -34,17 +35,16 @@
         buscaMapa: '#f-mapa',
         linhaPokemon: 'button.ml-linha',
         nomePokemon: '.ml-nome',
-        botaoMarket: 'button[data-modal="market"]',
-        categoriaMarket: '.mk-lado .mk-cat',
-        modoMarket: '.cmp-op', // abas "Comprar" / "Vender" (o jogo lembra a última usada)
-        cardMarket: '.mk-card',
-        nomeCardMarket: '.mk-nome',
-        comprarMarket: '.mk-acao.mk-pal-comprar',
+        limparFiltrosMapa: '#ml-limpar', // só existe quando a lista do mapa está vazia por causa dos filtros
+        cacarMapaCelular: '#hunt-analyser .ha-cacar', // no modo celular, a linha só abre a ficha com este botão
         fecharModal: '#modal-fechar',
-        chipItem: '.auto-chip',
         ouro: '#tr-gold',
-        usarRevive: '#auto-revive',
-        voltarHunt: '#auto-voltar-hunt',
+
+        // Janela "Automações": os chips e a régua só existem com ela aberta no cartão certo
+        abrirAutomacao: '#auto-corpo [data-am-abrir]',
+        chipItem: '.am-chip',
+        slider: '#am-limiar', // "usar poção abaixo de X%", no cartão da poção
+        desafioHumano: '#desafio-humano', // verificação humana do jogo
 
         // Bosses
         botaoBosses: 'button[data-modal="bosses"]',
@@ -59,12 +59,14 @@
         nivelTreinador: '.tr-lv', // "Nv 736"
     };
 
-    // Tipos de item das automações do jogo (chips) e onde comprá-los no market
+    // Tipos de item das automações do jogo: o cartão da janela "Automações", o campo com os ids marcados
+    // (a ordem da lista é a ordem de uso) e onde fica o estoque no estado do jogo
     const TIPOS_ITEM = {
-        ball: { rotulo: 'Bola', opts: '#auto-ball-opts', categoria: 'pokebolas', idMin: 'input-min-ball', minPadrao: 2000 },
-        potion: { rotulo: 'Poção', opts: '#auto-potion-opts', categoria: 'pocoes', idMin: 'input-min-potion', minPadrao: 2000 },
-        revive: { rotulo: 'Revive', opts: '#auto-revive-opts', categoria: 'revives', idMin: 'input-min-revive', minPadrao: 100 },
+        ball: { cartao: 'pokebola', lista: 'ballIds', estoque: 'balls', kind: 'ball', idMin: 'input-min-ball', minPadrao: 2000 },
+        potion: { cartao: 'pocao', lista: 'potionIds', estoque: 'items', kind: 'item', idMin: 'input-min-potion', minPadrao: 2000 },
+        revive: { cartao: 'revive', lista: 'reviveIds', estoque: 'items', kind: 'item', idMin: 'input-min-revive', minPadrao: 100 },
     };
+    const NOME_BOLA = { 1: 'Poké Ball', 2: 'Great Ball', 3: 'Super Ball', 4: 'Ultra Ball', 5: 'Beast Ball' };
     const MAX_POR_COMPRA = 9999; // limite do campo de quantidade do market
 
     // Extensão gratuita da qual o Auto Hunt depende (ranking de hunts)
@@ -77,16 +79,20 @@
     // Com a aba oculta (outra aba, janela minimizada) o Chrome segura os timers da página:
     // 1 vez por segundo e, depois de 5 min oculta, 1 vez por MINUTO. Timers de um Web Worker
     // não sofrem essa limitação forte, então todas as esperas do bot passam por um worker.
-    // Se o worker não puder ser criado (ex.: bloqueado pelo site), volta para o setTimeout.
+    // Se o worker não puder ser criado (a política do site hoje só aceita workers dele), volta para o
+    // setTimeout, e cada mensagem que chega do servidor do jogo também confere as esperas vencidas:
+    // sem isso, com a aba oculta, um corpo no chão sumiria antes da próxima bola.
     const relogio = (() => {
-        const pendentes = new Map();
+        const pendentes = new Map(); // id → { resolver, em }
         let proximoId = 1;
         let worker = null;
 
-        const liberarPendentes = () => {
-            pendentes.forEach((resolver) => resolver());
-            pendentes.clear();
+        const concluir = (id) => {
+            const espera = pendentes.get(id);
+            pendentes.delete(id);
+            espera?.resolver();
         };
+        const liberarPendentes = () => [...pendentes.keys()].forEach(concluir);
 
         try {
             const codigo = `
@@ -98,15 +104,12 @@
             const url = URL.createObjectURL(new Blob([codigo], { type: 'text/javascript' }));
             worker = new Worker(url);
             URL.revokeObjectURL(url);
-            worker.onmessage = (e) => {
-                const resolver = pendentes.get(e.data);
-                pendentes.delete(e.data);
-                resolver?.();
-            };
+            worker.onmessage = (e) => concluir(e.data);
             worker.onerror = () => {
                 console.warn('[Bot Pokeidle] Relógio em worker indisponível; usando o relógio da página.');
                 worker = null;
-                liberarPendentes();
+                // As esperas em andamento continuam no relógio da página, pelo tempo que falta
+                pendentes.forEach(({ em }, id) => setTimeout(() => concluir(id), Math.max(0, em - Date.now())));
             };
         } catch {
             worker = null;
@@ -114,12 +117,18 @@
 
         return {
             esperar(ms) {
-                if (!worker) return new Promise((r) => setTimeout(r, ms));
                 return new Promise((resolver) => {
                     const id = proximoId++;
-                    pendentes.set(id, resolver);
-                    worker.postMessage({ id, ms });
+                    pendentes.set(id, { resolver, em: Date.now() + ms });
+                    if (worker) worker.postMessage({ id, ms });
+                    else setTimeout(() => concluir(id), ms);
                 });
+            },
+            /** Conclui as esperas já vencidas (chamado a cada mensagem do servidor do jogo). */
+            conferir() {
+                if (worker) return;
+                const agora = Date.now();
+                [...pendentes].forEach(([id, { em }]) => { if (em <= agora) concluir(id); });
             },
             encerrar() {
                 worker?.terminate();
@@ -200,18 +209,45 @@
     // Ações no jogo
     // =====================================================================
     const jogo = {
-        botaoHunt: () => $(SEL.botaoHunt) || $$('button').find((b) => b.textContent.includes('/hunt')),
-        painelAberto: () => Boolean($(SEL.painelHunt)),
+        // Só o botão de verdade: o /hunt também mostra avisos com um botão "/hunt" que não faz nada
+        botaoHunt: () => $(SEL.botaoHunt),
+        painelAberto: () => Boolean($(SEL.caixaHunt)),
+        /** O ranking já foi calculado (antes disso o painel mostra "Lendo o jogo…"). */
+        rankingPronto: () => Boolean($(SEL.painelHunt) && $(SEL.painelRegioes)),
 
-        /** Abre o painel de hunt se estiver fechado. Retorna true se FOI ESTE CÓDIGO quem abriu. */
+        /**
+         * Abre o painel de hunt se estiver fechado e espera o ranking.
+         * Retorna true se FOI ESTE CÓDIGO quem abriu. (O botão alterna: clicar com ele aberto fecharia.)
+         */
         async abrirPainelHunt(espera = 600) {
-            if (jogo.painelAberto()) return false;
-            const botao = jogo.botaoHunt();
-            if (!botao) return false;
-            botao.click();
-            await aguardar(() => jogo.painelAberto(), 3000);
-            await sleep(espera);
-            return true;
+            let abriu = false;
+            if (!jogo.painelAberto()) {
+                const botao = jogo.botaoHunt();
+                if (!botao) return false;
+                botao.click();
+                abriu = true;
+            }
+            if (!jogo.rankingPronto()) {
+                await aguardar(() => jogo.rankingPronto() || $('.pih-painel .pih-erro'), 10000);
+                await sleep(espera);
+            }
+            return abriu;
+        },
+
+        /**
+         * O /hunt põe o botão dele acima do #ativo-card, mas só se existir um #p-ativo na página. O jogo
+         * juntou o "Em campo" com a Equipe e esse id sumiu: sem ele o botão nunca aparece. Um marcador
+         * vazio com o id faz o /hunt achar o lugar (ele procura de novo a cada 1,5 s).
+         */
+        ajudarBotaoHunt() {
+            if (!window.__pokeidleHunt || jogo.botaoHunt() || document.getElementById('p-ativo')) return;
+            const equipe = $('#ativo-card')?.parentElement;
+            if (!equipe) return;
+            const marcador = document.createElement('div');
+            marcador.id = 'p-ativo';
+            marcador.setAttribute('aria-hidden', 'true');
+            marcador.style.cssText = 'height:0;margin:0;padding:0;border:0;overflow:hidden;pointer-events:none';
+            equipe.appendChild(marcador);
         },
 
         fecharPainelHunt() {
@@ -224,7 +260,11 @@
          * O jogo só aceita uma sessão por conta: se o jogador abriu outra aba, esta mostra
          * "Conta aberta em outro lugar" com o botão "Jogar aqui" e ignora compras e trocas.
          */
-        sessaoPausada: () => $$('button').some((b) => b.offsetParent && /jogar aqui/i.test(b.textContent)),
+        // Também para enquanto o jogo pede a verificação humana: quem responde é o jogador.
+        sessaoPausada: () => Boolean($(SEL.desafioHumano) || $('#sessao-tomada-jogar')?.offsetParent),
+
+        /** No Safari ou na Torre: sair dali perde o ingresso ou a subida, então o bot não troca de lugar. */
+        emAtividadeEspecial: () => Boolean($(SEL.hudHunt)?.matches('.hud-safari, .hud-torre')),
 
         async fecharModal() {
             if (!jogo.modalAberto()) return;
@@ -242,7 +282,12 @@
             return aguardar(() => jogo.centroLivre(), 60000, 1000);
         },
 
-        estaNoCentro: () => Boolean($(SEL.hudHunt)?.textContent.includes('Centro Pokemon')),
+        // "Curar equipe" só aparece na praça do Centro (vale em qualquer idioma); o texto do HUD é a reserva
+        estaNoCentro() {
+            const curar = $('#centro-curar');
+            if (curar && !curar.classList.contains('hidden')) return true;
+            return /centro pokemon|pokemon center/i.test($(SEL.hudHunt)?.textContent || '');
+        },
 
         /**
          * Vai ao Centro Pokémon: espera o botão "ir ao centro" liberar (ele fica bloqueado com
@@ -261,19 +306,81 @@
         },
     };
 
-    // ---- Chips de itens (bola / poção / revive) ----
-    const nomeDoChip = (chip) => (chip.getAttribute('title') || '').split('—')[0].trim();
+    // ---- Itens das automações (bola / poção / revive) ----
+    // Os chips só existem com a janela "Automações" aberta. O bot lê os itens marcados e o estoque do
+    // `estadoDoJogo`, que acompanha as mensagens do servidor (veja aoMensagemDoJogo).
+    const catalogoBolas = new Map(); // id → { nome, priceGold, compravel }, da mensagem "welcome"
 
+    /**
+     * Itens marcados na automação do jogo, na ordem de uso: [{ id, kind, nome, on, qtd, preco, compravel }].
+     * Lista vazia: nada marcado, ou o bot ainda não conhece o estado (veja garantirItens).
+     */
     function chipsDoTipo(tipo) {
-        return $$(`${TIPOS_ITEM[tipo].opts} ${SEL.chipItem}`).map((el) => ({
-            el,
-            nome: nomeDoChip(el),
-            on: el.classList.contains('on'),
-            qtd: numero(el.querySelector('.q')?.textContent),
-        }));
+        const { lista, estoque, kind } = TIPOS_ITEM[tipo];
+        return (estadoDoJogo.automation?.[lista] ?? []).map((id) => {
+            const dados = kind === 'ball' ? catalogoBolas.get(id) : catalogoItens?.get(id);
+            const preco = Number(kind === 'ball' ? dados?.priceGold : dados?.npcPrice) || 0;
+            return {
+                id,
+                kind,
+                nome: (kind === 'ball' ? dados?.nome || NOME_BOLA[id] : dados?.name) || `#${id}`,
+                on: true,
+                qtd: Math.floor(estadoDoJogo[estoque]?.[id] ?? 0),
+                preco,
+                // Sem os dados do item, deixa o servidor decidir
+                compravel: !dados || (kind === 'ball' ? dados.compravel !== false : preco > 0),
+            };
+        });
     }
 
-    const chipPorNome = (tipo, nome) => chipsDoTipo(tipo).find((c) => normalizarNome(c.nome) === normalizarNome(nome));
+    /** Abre a janela "Automações" num cartão, roda `fn` com ela aberta e fecha. null se não deu para abrir. */
+    async function comCartaoAberto(cartao, seletor, fn) {
+        if (jogo.modalAberto()) return null; // o jogador está usando uma janela: fica para a próxima
+        const botao = $$(SEL.abrirAutomacao).find((b) => b.dataset.amAbrir === cartao && !b.closest(`#${ID_PAINEL}`));
+        if (!botao) return null;
+        botao.click();
+        try {
+            const el = await aguardar(() => $(seletor), 3000);
+            return el ? await fn(el) : null;
+        } finally {
+            await jogo.fecharModal();
+        }
+    }
+
+    /**
+     * Garante que os itens marcados são conhecidos. O bot só perde o "welcome" quando entra com o jogo já
+     * conectado (instalação ou atualização da extensão): aí lê uma vez os chips da janela "Automações".
+     */
+    async function garantirItens(tipo) {
+        const { cartao, lista, estoque } = TIPOS_ITEM[tipo];
+        await carregarCatalogoItens();
+        if (estadoDoJogo.automation?.[lista] && estadoDoJogo[estoque]) return true;
+        const chips = await comCartaoAberto(cartao, `[data-am-chips="${lista}"] ${SEL.chipItem}`, () =>
+            $$(`[data-am-chips="${lista}"] ${SEL.chipItem}`).map((el) => ({
+                id: Number(el.dataset.amChip),
+                on: el.classList.contains('on'),
+                ordem: numero($('.am-chip-n', el)?.textContent),
+                qtd: numero($('.am-chip-q', el)?.textContent),
+            })));
+        if (!chips) return false;
+        const marcados = chips.filter((c) => c.on).sort((a, b) => a.ordem - b.ordem).map((c) => c.id);
+        estadoDoJogo.automation = { ...estadoDoJogo.automation, [lista]: marcados };
+        estadoDoJogo[estoque] = { ...Object.fromEntries(chips.map((c) => [c.id, c.qtd])), ...estadoDoJogo[estoque] };
+        return true;
+    }
+
+    // Itens do jogo por id (nome e preço), de /assets/items.json
+    let catalogoItens = null;
+    const PRECO_CORRIGIDO = { 206: 5000 }; // Max Revive: o jogo corrige este preço no próprio código
+    async function carregarCatalogoItens() {
+        if (catalogoItens) return;
+        try {
+            const { items = [] } = await (await fetch('/assets/items.json', { cache: 'force-cache' })).json();
+            catalogoItens = new Map(items.map((i) => [i.id, { ...i, npcPrice: PRECO_CORRIGIDO[i.id] ?? i.npcPrice }]));
+        } catch (erro) {
+            console.warn('[Bot Pokeidle] Não consegui ler a lista de itens do jogo:', erro);
+        }
+    }
 
     // =====================================================================
     // Painel (UI)
@@ -392,12 +499,13 @@
             })}
             <div class="bp-secao">
                 <div class="bp-linha"><span class="bp-titulo">Auto Captura</span><button class="bp-toggle" id="btn-auto-captura">OFF</button></div>
-                <span class="bp-rotulo">Joga 1 bola em cada pokémon caído, com 1 s entre arremessos. A bola é a escolhida abaixo.</span>
+                <span class="bp-rotulo">Joga 1 bola em cada pokémon caído: a 1ª marcada na automação Pokébola do jogo que tiver estoque; sem nenhuma marcada, a escolhida abaixo.</span>
                 <div class="bp-espelho" id="espelho-caidos"></div>
             </div>
             <div class="bp-secao">
-                <span class="bp-titulo">Itens (painel Auto do jogo)</span>
-                <span class="bp-rotulo">O que você clicar aqui acontece no jogo. O jogo usa os itens na ordem em que foram ativados.</span>
+                <span class="bp-titulo">Automações do jogo</span>
+                <span class="bp-rotulo">Clique para abrir no jogo. O bot repõe o 1º item marcado em Pokébola, Poção e Revive.</span>
+                <div class="bp-espelho" id="espelho-estoque"></div>
                 <div class="bp-espelho bp-espelho-auto" id="espelho-auto"></div>
             </div>
         </div>`;
@@ -655,8 +763,8 @@
         await sincronizarCheckboxLiberadas();
 
         if (!$(SEL.painelRegioes)) {
-            jogo.botaoHunt()?.click();
-            if (!(await aguardar(() => $(SEL.painelRegioes), 3000))) return 0;
+            await jogo.abrirPainelHunt(0);
+            if (!$(SEL.painelRegioes)) return 0;
         }
 
         let adicionados = 0;
@@ -705,7 +813,13 @@
     // Carga automática das regiões: vigia até o botão /hunt existir e então preenche o dropdown
 
     (async () => {
-        const botao = await aguardar(() => encerrado || jogo.botaoHunt(), Infinity, 1000);
+        // Se o botão não aparecer em 5 s, ajuda o /hunt a achar o lugar dele
+        await aguardar(() => encerrado || jogo.botaoHunt(), 5000, 1000);
+        const botao = await aguardar(() => {
+            if (encerrado || jogo.botaoHunt()) return true;
+            jogo.ajudarBotaoHunt();
+            return false;
+        }, Infinity, 1000);
         if (encerrado || !botao) return;
 
         // Algumas tentativas, caso o painel de regiões demore a montar
@@ -891,12 +1005,9 @@
             destino: meu('espelho-caidos'),
             ajustar: (clone) => clone.classList.remove('hidden', 'm-aberto'),
         }),
-        // Painel "Auto" do jogo: bolas, revives, poções, barra de vida e opções
-        new Espelho({
-            origem: () => meuDoJogo('#auto-corpo'),
-            destino: meu('espelho-auto'),
-            ajustar: () => registrarAtivacoes(), // toda mudança no painel Auto passa por aqui
-        }),
+        // Painel "Automações" do jogo: estoque da mochila e a lista das automações (o clique abre a janela dela)
+        new Espelho({ origem: () => meuDoJogo('#auto-itens'), destino: meu('espelho-estoque') }),
+        new Espelho({ origem: () => meuDoJogo('#auto-corpo'), destino: meu('espelho-auto') }),
     ];
 
     /** Elemento do jogo (fora do painel do bot). */
@@ -913,25 +1024,6 @@
         for (const prop of ['backgroundColor', 'backgroundImage', 'backgroundSize', 'backgroundRepeat', 'backgroundPosition', 'boxShadow', 'color']) {
             moldura.style[prop] = cs[prop];
         }
-    }
-
-    // ---- Ordem de ativação dos chips (o jogo usa os itens nessa ordem) ----
-    const ativadoEm = new Map(); // "tipo|nome" → quando ficou ligado
-    let ordemInicial = 0;
-    let primeiraLeitura = true;
-
-    function registrarAtivacoes() {
-        let viuChip = false;
-        for (const tipo of Object.keys(TIPOS_ITEM)) {
-            for (const chip of chipsDoTipo(tipo)) {
-                viuChip = true;
-                const chave = `${tipo}|${chip.nome}`;
-                if (!chip.on) ativadoEm.delete(chave);
-                // Já ligado na 1ª leitura: ordem da tela. Ligado depois: hora da ativação.
-                else if (!ativadoEm.has(chave)) ativadoEm.set(chave, primeiraLeitura ? ordemInicial++ : Date.now());
-            }
-        }
-        if (viuChip) primeiraLeitura = false;
     }
 
     // Mudanças que não aparecem no DOM (checked/value de inputs) e garantia periódica
@@ -979,6 +1071,9 @@
     let cicloCaptura = null;
     let conexaoJogo = null;
     let bolaLembrada = 1;
+    // Partes do estado da conta que o bot usa. O servidor manda só o que mudou ("estado"), com cada campo
+    // inteiro; o jogo manda as automações completas a cada mudança ("auto.set"). null = ainda não visto.
+    const estadoDoJogo = { automation: null, balls: null, items: null, gold: null };
     let ultimoErroDoJogo = null; // { quando, texto }: mensagem "erro" do servidor, para explicar compra recusada
 
     function atualizarBotaoCaptura() {
@@ -996,30 +1091,44 @@
 
     /**
      * Bola que o bot joga:
-     *  1) a das automações do jogo (painel Auto): a 1ª bola ligada, na ordem em que foram ligadas, que
-     *     ainda tem estoque (o jogo usa os itens nessa ordem, e a compra automática repõe essa bola);
-     *  2) sem nenhuma ligada, a marcada na lista "Proximidade para Capturar";
-     *  3) sem as duas na página, a última que deu para ler (ou a Poké Ball).
+     *  1) a das automações do jogo (cartão Pokébola): a 1ª marcada, na ordem em que foram marcadas, que
+     *     ainda tem estoque;
+     *  2) sem nenhuma, a marcada na lista "Proximidade para Capturar";
+     *  3) sem as duas, a última que deu para ler (ou a Poké Ball); se ela acabou, a 1ª com estoque.
+     * Devolve null quando o estoque é conhecido e não há bola nenhuma.
      */
     function bolaEscolhida() {
-        const ordem = (c) => ativadoEm.get(`ball|${c.nome}`) ?? Infinity;
-        const ligada = chipsDoTipo('ball')
-            .filter((c) => c.on && c.qtd > 0 && !c.el.closest(`#${ID_PAINEL}`))
-            .sort((a, b) => ordem(a) - ordem(b))
-            .map((c) => idDaBola(c.el))
-            .find(Boolean);
+        const { automation, balls } = estadoDoJogo;
+        const tem = (id) => !balls || balls[id] > 0; // estoque ainda não visto: tenta
+        const marcada = (automation?.ballIds || []).map(Number).find(tem);
         const daLista = idDaBola(meuDoJogo('#caidos-bolas .caidos-bola.on'));
-        bolaLembrada = ligada || daLista || bolaLembrada;
-        return bolaLembrada;
+        const id = marcada || [daLista, bolaLembrada, ...Object.keys(balls || {}).map(Number)].find((b) => b && tem(b));
+        if (id) bolaLembrada = id;
+        return id || null;
+    }
+
+    /** Guarda os campos de `estadoDoJogo` presentes em `parcial` (cada um substitui o anterior). */
+    function lerEstadoDoJogo(parcial) {
+        for (const campo of Object.keys(estadoDoJogo)) {
+            if (parcial?.[campo] != null) estadoDoJogo[campo] = parcial[campo];
+        }
     }
 
     function aoMensagemDoJogo(ev) {
+        relogio.conferir();
         if (typeof ev.data !== 'string') return;
         const ehErro = ev.data.includes('"t":"erro"');
+        const ehEstado = (ev.data.includes('"t":"estado"') || ev.data.includes('"t":"welcome"'))
+            && Object.keys(estadoDoJogo).some((campo) => ev.data.includes(`"${campo}":`));
         const interessa = cicloCaptura && (ev.data.includes('"morte"') || ev.data.includes('"bola"'));
-        if (!ehErro && !interessa) return; // o resto não interessa: nem abre o JSON
+        if (!ehErro && !ehEstado && !interessa) return; // o resto não interessa: nem abre o JSON
         let m;
         try { m = JSON.parse(ev.data); } catch { return; }
+        if (m.t === 'estado' || m.t === 'welcome') {
+            for (const b of m.catalogoBolas ?? []) catalogoBolas.set(b.id, b);
+            lerEstadoDoJogo(m.estado);
+            return;
+        }
         if (m.t === 'erro') {
             ultimoErroDoJogo = { quando: Date.now(), texto: String(m.msg || m.chave || '').slice(0, 140) };
             if (bolaNoAr) devolverCorpo(ESPERA_APOS_ERRO); // pode ser a bola recusada: tenta de novo
@@ -1060,6 +1169,13 @@
             conexaoJogo = this;
             conexaoJogo.addEventListener('message', aoMensagemDoJogo);
         }
+        if (this === conexaoJogo && typeof dados === 'string' && dados.startsWith('{"t":"auto.set"')) {
+            // O jogador mexeu nas automações do jogo: o pacote leva todos os campos
+            try {
+                const { t, ...campos } = JSON.parse(dados);
+                estadoDoJogo.automation = { ...estadoDoJogo.automation, ...campos };
+            } catch { /* não é JSON: só segue o envio */ }
+        }
         return enviarOriginal.call(this, dados);
     };
     WebSocket.prototype.send = enviarDoBot;
@@ -1080,9 +1196,10 @@
         if (agora < proximaBolaEm) return false;
         while (corposNoChao.length && corposNoChao[0].ate < agora) corposNoChao.shift(); // corpo já sumiu
         if (!corposNoChao.length || conexaoJogo?.readyState !== WebSocket.OPEN) return false;
+        const ballId = bolaEscolhida();
+        if (!ballId) return false; // sem bola nenhuma: espera a reposição
         const corpo = corposNoChao.shift();
         corpo.tentativas++;
-        const ballId = bolaEscolhida();
         bolaNoAr = { corpo, limite: agora + ESPERA_RESPOSTA };
         conexaoJogo.send(JSON.stringify({ t: 'ball.throw', ballId, slot: corpo.slot }));
         return true;
@@ -1154,7 +1271,8 @@
             if (aguardandoRelatorio || jogo.lutandoBoss()) return { tipo: 'sorteio', el: rec, ok: () => $('#rc-ok') };
         }
         const loot = $('#boss-loot');
-        if (loot && !loot.classList.contains('hidden')) return { tipo: 'luta', el: loot, ok: () => $('#boss-loot-ok') };
+        // A Torre usa a mesma janela (data-torre): essa é do jogador
+        if (loot && !loot.classList.contains('hidden') && !loot.dataset.torre) return { tipo: 'luta', el: loot, ok: () => $('#boss-loot-ok') };
         return null;
     }
 
@@ -1295,6 +1413,8 @@
             custo: $(SEL.entradaBoss)?.querySelector('b')?.textContent.trim() || '',
             botao: $(SEL.desafiarBoss),
             repetir: $(SEL.repetirBoss),
+            // Sem VIP o jogo não repete: marcar a caixa só abre o convite do VIP
+            repetirTrancado: Boolean($(SEL.repetirBoss)?.closest('.boss-auto')?.querySelector('.selo-vip')?.textContent.includes('🔒')),
         };
     }
 
@@ -1312,6 +1432,7 @@
 
     async function executarAutoBoss() {
         if (jogo.sessaoDeBoss()) return; // já está lutando (ou entre uma luta e outra)
+        if (jogo.emAtividadeEspecial()) return;
         const chave = meu('select-boss').value;
         if (!chave) return;
         const minimo = lerInt('input-min-boss', 1, 1);
@@ -1344,7 +1465,7 @@
 
             // "Repetir automaticamente" do próprio jogo: luta de novo enquanto houver entrada
             // Marcar o repetir já inicia a luta no jogo: aí não clica em desafiar (seria um 2º clique)
-            const repetir = meu('chk-boss-repetir').checked;
+            const repetir = meu('chk-boss-repetir').checked && !ficha.repetirTrancado;
             let jaComecou = false;
             if (ficha.repetir && ficha.repetir.checked !== repetir) {
                 ficha.repetir.click();
@@ -1353,11 +1474,13 @@
             }
 
             if (!jaComecou && !jogo.lutandoBoss()) {
-                if (!ficha.botao.isConnected || ficha.botao.disabled) {
+                // O jogo redesenha a ficha quando o repetir muda: usa o botão que está na tela agora
+                const botao = $(SEL.fichaBoss)?.dataset.boss === chave ? $(SEL.desafiarBoss) : null;
+                if (!botao || botao.disabled) {
                     console.warn('[Bot Pokeidle] Auto Boss: o botão de desafiar sumiu ou travou depois de marcar o repetir.');
                     return;
                 }
-                ficha.botao.click();
+                botao.click();
             }
             const comecou = await aguardar(() => jogo.lutandoBoss(), 15000, 250);
             if (!comecou) console.warn(`[Bot Pokeidle] Auto Boss: cliquei em desafiar, mas a luta não começou em 15 s (${chave}).`);
@@ -1400,8 +1523,21 @@
         // de 50% para cima (⚠) e com ☠, a única proteção é manter a vida sempre cheia (100%).
         const riscoArredondado = Math.ceil(risco / 10) * 10;
         const valorAlvo = riscoArredondado >= 50 ? 100 : Math.max(10, Math.min(100 - riscoArredondado, 90));
-        const slider = $(SEL.slider);
-        if (slider && slider.value !== String(valorAlvo)) definirValor(slider, valorAlvo);
+        await definirLimiarDaPocao(valorAlvo);
+    }
+
+    /**
+     * Muda o "usar poção abaixo de X%" pela régua da janela "Automações". É o próprio jogo que envia a
+     * mudança, então a cópia dele das automações continua certa. Se já está no valor, não abre nada.
+     */
+    async function definirLimiarDaPocao(porcento) {
+        const atual = Math.round(Number(estadoDoJogo.automation?.hpLimiar) * 100);
+        if (atual === porcento) return;
+        await comCartaoAberto(TIPOS_ITEM.potion.cartao, SEL.slider, (regua) => {
+            if (regua.value !== String(porcento)) definirValor(regua, porcento);
+            // Fica anotado: senão, quem entrou depois do "welcome" veria a janela abrir a cada ciclo
+            estadoDoJogo.automation = { ...estadoDoJogo.automation, hpLimiar: porcento / 100 };
+        });
     }
 
     const tipoFarmEhShiny = () => meu('select-tipo-farm').value === 'shiny';
@@ -1424,7 +1560,9 @@
     async function clicarEAguardarHunt(botao, timeout = 3000) {
         const antes = assinaturaHunt();
         botao.click();
-        await aguardar(() => assinaturaHunt() !== antes, timeout);
+        // Enquanto recalcula, o painel fica sem a tabela: isso ainda não é o resultado
+        await aguardar(() => jogo.rankingPronto() && assinaturaHunt() !== antes, timeout);
+        await aguardar(() => jogo.rankingPronto(), 10000);
         await sleep(200);
     }
 
@@ -1440,6 +1578,8 @@
         await aguardar(() => $(SEL.melhorPokemon), 5000);
         return $(SEL.melhorPokemon)?.textContent.trim() || '';
     }
+
+    const ESPERA_TROCA_HUNT_MS = 60 * 1000;
 
     /** Vai ao mapa, filtra pela região/pokémon e seleciona o hunt desejado. */
     async function selecionarNoMapa(pokemon, regiao) {
@@ -1468,30 +1608,78 @@
         const busca = $(SEL.buscaMapa);
         if (!busca) return jogo.fecharModal();
 
-        definirValor(busca, pokemon);
-        await sleep(600);
-
         const slug = pokemon.toLowerCase().replace(/\s+/g, '_');
-        const alvo =
-            $(`${SEL.linhaPokemon}[data-slug="${CSS.escape(slug)}"]`) ||
-            $$(SEL.linhaPokemon).find((l) => $(SEL.nomePokemon, l)?.textContent.trim().toLowerCase() === pokemon.toLowerCase());
+        const acharLinha = () =>
+            $$(SEL.linhaPokemon).find((l) => normalizarNome($(SEL.nomePokemon, l)?.textContent) === normalizarNome(pokemon)) ||
+            $(`${SEL.linhaPokemon}[data-slug="${CSS.escape(slug)}"]`);
 
-        if (alvo) {
-            alvo.click(); // o jogo fecha o mapa sozinho ao entrar na hunt
-            await sleep(600);
-        } else {
+        definirValor(busca, pokemon);
+        let alvo = await aguardar(acharLinha, 3000);
+
+        // Os filtros do mapa (tipo, nível, captura) ficam lembrados e podem esconder a hunt: limpa e busca de novo
+        if (!alvo && $(SEL.limparFiltrosMapa)) {
+            $(SEL.limparFiltrosMapa).click();
+            await sleep(300);
+            if ($(SEL.buscaMapa)) definirValor($(SEL.buscaMapa), pokemon);
+            alvo = await aguardar(acharLinha, 3000);
+        }
+
+        if (!alvo) {
             console.warn('[Bot Pokeidle] Hunt não encontrada no mapa:', pokemon, regiao);
+        } else if (alvo.getAttribute('aria-disabled') === 'true') {
+            console.warn('[Bot Pokeidle] Hunt ainda bloqueada para o seu nível:', pokemon, regiao);
+        } else if (!(await entrarNaHuntDoMapa(acharLinha))) {
+            console.warn('[Bot Pokeidle] O jogo não aceitou a troca de hunt; tento no próximo ciclo:', pokemon, regiao);
         }
         await jogo.fecharModal();
+    }
+
+    /**
+     * Clica na hunt até o jogo aceitar (aí ele fecha o mapa sozinho). Logo depois de um combate ou de
+     * outra troca de área o jogo recusa por alguns segundos: repete por até 1 min, em vez de deixar
+     * o jogador parado no Centro até o próximo ciclo.
+     */
+    async function entrarNaHuntDoMapa(acharLinha) {
+        const fim = Date.now() + ESPERA_TROCA_HUNT_MS;
+        while (!encerrado) {
+            const linha = acharLinha();
+            if (!linha || !jogo.modalAberto() || jogo.sessaoPausada()) return false; // o jogador fechou o mapa ou o jogo parou
+            linha.click();
+            await sleep(200);
+            $(SEL.cacarMapaCelular)?.click();
+            if (await aguardar(() => !jogo.modalAberto(), 1500)) return true;
+            if (Date.now() >= fim) return false;
+            await sleep(3000);
+        }
+        return false;
     }
 
     async function executarAutoHunt() {
         // Luta de boss em andamento (ou entre uma luta e outra): não troca de hunt
         if (jogo.sessaoDeBoss()) return;
+        if (jogo.emAtividadeEspecial()) return;
+
+        if (!jogo.painelAberto() && !jogo.botaoHunt()) {
+            jogo.ajudarBotaoHunt();
+            if (!(await aguardar(() => jogo.botaoHunt(), 4000, 250))) {
+                console.warn(
+                    window.__pokeidleHunt
+                        ? '[Bot Pokeidle] Auto Hunt: o botão /hunt não apareceu. Confira se há um pokémon em campo e se a extensão /hunt está atualizada.'
+                        : '[Bot Pokeidle] Auto Hunt: a extensão /hunt for PokeIdle não está instalada ou está desligada.'
+                );
+                return;
+            }
+        }
 
         // 1) Antes de tudo: compara o melhor Pokémon do /hunt com a hunt atual
         const abriuPainel = await jogo.abrirPainelHunt();
         const fecharSeAbri = () => { if (abriuPainel) jogo.fecharPainelHunt(); };
+
+        if (!jogo.rankingPronto()) {
+            const motivo = $('.pih-erro')?.textContent.trim() || 'o ranking não carregou';
+            console.warn('[Bot Pokeidle] Auto Hunt: o /hunt não mostrou o ranking:', motivo);
+            return fecharSeAbri();
+        }
 
         const hudAtual = $(SEL.hudHunt);
         if (!hudAtual) return fecharSeAbri();
@@ -1543,185 +1731,53 @@
     // =====================================================================
 
     /**
-     * Item a repor: o 1º da ordem de uso do jogo, isto é, o item ligado há mais tempo.
-     * A ordem vem das ativações vistas pelo bot; os que já estavam ligados ao abrir
-     * a página contam antes, na ordem em que aparecem.
+     * Item a repor: o 1º marcado (o jogo usa na ordem em que foram marcados) que se compra com ouro.
+     * Sem nenhum marcado, o jogo usa qualquer um que houver: o bot não escolhe pelo jogador e não compra.
      */
-    function itemParaRepor(tipo) {
-        registrarAtivacoes();
-        const ligados = chipsDoTipo(tipo).filter((c) => c.on && c.nome && !c.el.closest(`#${ID_PAINEL}`));
-        ligados.sort((a, b) => ativadoEm.get(`${tipo}|${a.nome}`) - ativadoEm.get(`${tipo}|${b.nome}`));
-        return ligados[0] || null;
-    }
+    const itemParaRepor = (tipo) => chipsDoTipo(tipo).find((c) => c.compravel) || null;
 
-    // ---- Compra pela conexão do jogo, sem abrir o market ----
     // O botão "Comprar" do market manda { t: 'shop.buy', kind: 'item' | 'ball', id, qty }. O bot manda
-    // a mesma mensagem e confere pela quantidade no chip do painel Auto. Se não der (sem conexão ou
-    // item desconhecido), cai no jeito antigo, pela tela do market.
-    let catalogoItens = null; // nome do arquivo do ícone → { id, preco }, de /assets/items.json do jogo
-
-    async function carregarCatalogoItens() {
-        if (catalogoItens) return catalogoItens;
-        const resposta = await fetch('/assets/items.json', { cache: 'force-cache' });
-        const { items = [] } = await resposta.json();
-        catalogoItens = new Map(items.map((i) => [String(i.icon || '').split('/').pop(), { id: i.id, preco: i.npcPrice || 0 }]));
-        return catalogoItens;
-    }
-
-    /** { kind, id, preco } do item do chip, pelo ícone. null se não reconhecer. */
-    async function produtoDoChip(tipo, chip) {
-        if (tipo === 'ball') {
-            const id = idDaBola(chip.el);
-            return id ? { kind: 'ball', id, preco: 0 } : null; // preço das bolas não está no items.json
-        }
-        const img = chip.el.querySelector('img');
-        const fonte = img?.getAttribute('src') || chip.el.querySelector('[style*="background"]')?.style.backgroundImage || '';
-        const arquivo = (fonte.match(/([a-z0-9_-]+\.(?:png|gif))/i) || [])[1];
-        if (!arquivo) return null;
-        try {
-            const item = (await carregarCatalogoItens()).get(arquivo);
-            return item ? { kind: 'item', ...item } : null;
-        } catch (erro) {
-            console.warn('[Bot Pokeidle] Não consegui ler a lista de itens do jogo:', erro);
-            return null;
-        }
-    }
-
-    /** Compra pela conexão. Devolve true se conseguiu comprar o que precisava (ou o que o ouro permitiu). */
-    async function comprarPelaConexao(tipo, chip, produto, minimo) {
-        const nome = chip.nome;
-        const qtdAtual = () => chipsDoTipo(tipo).find((c) => c.nome === nome && !c.el.closest(`#${ID_PAINEL}`))?.qtd ?? 0;
+    // a mesma mensagem e confere pelo estoque que o servidor devolve em seguida.
+    async function reporItem(tipo) {
+        const cfg = TIPOS_ITEM[tipo];
+        if (jogo.sessaoPausada() || !(await garantirItens(tipo))) return;
+        const item = itemParaRepor(tipo);
+        if (!item) return;
+        const { nome } = item;
+        const minimo = lerInt(cfg.idMin, cfg.minPadrao, 0);
+        const qtdAtual = () => Math.floor(estadoDoJogo[cfg.estoque]?.[item.id] ?? 0);
         let tentativa = null; // quantidade a tentar; cai pela metade quando o servidor recusa
 
         for (let rodada = 0; rodada < 30; rodada++) {
-            if (jogo.sessaoPausada() || conexaoJogo?.readyState !== WebSocket.OPEN) return false;
+            if (encerrado || jogo.sessaoPausada() || conexaoJogo?.readyState !== WebSocket.OPEN) return;
             const atual = qtdAtual();
             const faltante = minimo - atual;
-            if (faltante <= 0) return true;
+            if (faltante <= 0) return;
 
-            const ouro = numero($(SEL.ouro)?.textContent);
-            const podePagar = produto.preco > 0 && ouro > 0 ? Math.floor(ouro / produto.preco) : Infinity;
+            const ouro = estadoDoJogo.gold ?? numero($(SEL.ouro)?.textContent);
+            const podePagar = item.preco > 0 ? Math.floor(ouro / item.preco) : Infinity;
             const quantidade = Math.min(faltante, MAX_POR_COMPRA, podePagar, tentativa ?? Infinity);
             if (quantidade <= 0) {
                 console.warn('[Bot Pokeidle] Ouro insuficiente para comprar', nome);
-                return true; // nada a fazer: não adianta abrir o market
+                return;
             }
 
             const enviadoEm = Date.now();
-            conexaoJogo.send(JSON.stringify({ t: 'shop.buy', kind: produto.kind, id: produto.id, qty: quantidade }));
-            if (await aguardar(() => qtdAtual() > atual, 4000, 150)) {
+            conexaoJogo.send(JSON.stringify({ t: 'shop.buy', kind: item.kind, id: item.id, qty: quantidade }));
+            const erroDaCompra = () => (ultimoErroDoJogo?.quando >= enviadoEm ? ultimoErroDoJogo : null);
+            await aguardar(() => qtdAtual() > atual || erroDaCompra(), 6000, 150);
+            if (qtdAtual() > atual) {
                 tentativa = null;
                 continue;
             }
-            const erro = ultimoErroDoJogo && ultimoErroDoJogo.quando >= enviadoEm ? ultimoErroDoJogo.texto : '';
-            if (quantidade === 1) {
-                console.warn(`[Bot Pokeidle] Compra recusada: ${nome}.` + (erro ? ` Mensagem do jogo: "${erro}"` : ''));
-                return true; // nem 1 unidade: provavelmente sem ouro; não insiste
+            const erro = erroDaCompra();
+            // Sem estoque novo e sem recusa: a compra pode ter valido. Não repete, para não gastar em dobro.
+            if (!erro || quantidade === 1) {
+                console.warn(`[Bot Pokeidle] Compra não confirmada: ${quantidade}x ${nome}.` + (erro ? ` Mensagem do jogo: "${erro.texto}"` : ''));
+                return;
             }
             tentativa = Math.floor(quantidade / 2); // talvez o ouro não dê para tudo: tenta metade
-            console.warn(`[Bot Pokeidle] Compra de ${quantidade}x ${nome} não confirmada; tentando ${tentativa}.` + (erro ? ` Mensagem do jogo: "${erro}"` : ''));
-        }
-        return true;
-    }
-
-    /** Preço unitário do card ("1.500/un." → 1500). 0 se não encontrar. */
-    function precoUnitario(card) {
-        const el = $$('*', card).find((e) => e.children.length === 0 && /\/\s*un\.?$/i.test(e.textContent.trim()));
-        return el ? numero(el.textContent) : 0;
-    }
-
-    /** Textos curtos visíveis que parecem aviso do jogo (toast, erro), para explicar uma compra que falhou. */
-    function mensagensVisiveisDoJogo() {
-        return $$('[class*="toast"], [class*="aviso"], [class*="notif"], [class*="erro"], [role="alert"], [role="status"]')
-            .filter((el) => el.offsetParent && !el.closest(`#${ID_PAINEL}`) && el.textContent.trim().length > 0)
-            .map((el) => el.textContent.trim().replace(/\s+/g, ' ').slice(0, 140))
-            .slice(0, 2)
-            .join(' | ');
-    }
-
-    const cardDoItem = (nome) =>
-        $$(SEL.cardMarket).find((c) => normalizarNome($(SEL.nomeCardMarket, c)?.textContent) === normalizarNome(nome));
-
-    async function abrirCategoriaMarket(categoria) {
-        const abaComprar = () => $$(SEL.modoMarket).find((b) => b.offsetParent && normalizarNome(b.textContent) === 'comprar');
-
-        if (!jogo.modalAberto() || !abaComprar()) {
-            const botao = $(SEL.botaoMarket);
-            if (!botao) return false;
-            botao.click();
-            if (!(await aguardar(() => abaComprar(), 3000))) return false;
-        }
-        // O market reabre na última aba usada: se o jogador usou "Vender", volta para "Comprar"
-        const comprar = abaComprar();
-        if (!comprar.classList.contains('on')) comprar.click();
-        if (!(await aguardar(() => $(SEL.categoriaMarket)?.offsetParent, 3000))) return false;
-
-        const aba = $$(SEL.categoriaMarket).find((c) => normalizarNome(c.textContent).startsWith(categoria));
-        if (!aba) return false;
-        aba.click();
-        await sleep(500);
-        return true;
-    }
-
-    async function reporItem(tipo) {
-        const cfg = TIPOS_ITEM[tipo];
-        const chip = itemParaRepor(tipo);
-        if (!chip) return;
-        const nome = chip.nome;
-
-        const minimo = lerInt(cfg.idMin, cfg.minPadrao, 0);
-        const qtdAtual = () => chipPorNome(tipo, nome)?.qtd ?? 0;
-        if (qtdAtual() >= minimo) return;
-
-        // 1º pela conexão do jogo (sem abrir tela); se não der, pelo market como antes
-        const produto = conexaoJogo?.readyState === WebSocket.OPEN ? await produtoDoChip(tipo, chip) : null;
-        if (produto && (await comprarPelaConexao(tipo, chip, produto, minimo))) return;
-
-        if (!(await abrirCategoriaMarket(cfg.categoria))) return jogo.fecharModal();
-
-        try {
-            // Em lotes: o campo de quantidade aceita no máximo 9999 por compra
-            for (let lote = 0; lote < 20; lote++) {
-                const atual = qtdAtual();
-                const faltante = minimo - atual;
-                if (faltante <= 0) break;
-
-                const card = cardDoItem(nome);
-                if (!card) {
-                    console.warn('[Bot Pokeidle] Item não encontrado no market:', nome);
-                    break;
-                }
-
-                const preco = precoUnitario(card);
-                const ouro = numero($(SEL.ouro)?.textContent);
-                const podePagar = preco > 0 && ouro > 0 ? Math.floor(ouro / preco) : faltante;
-                const quantidade = Math.min(faltante, MAX_POR_COMPRA, podePagar);
-                if (quantidade <= 0) {
-                    console.warn('[Bot Pokeidle] Ouro insuficiente para comprar', nome);
-                    break;
-                }
-
-                const input = card.querySelector('input[type="number"]');
-                if (input) {
-                    input.focus();
-                    definirValor(input, quantidade);
-                }
-                await sleep(300);
-                card.querySelector(SEL.comprarMarket)?.click();
-
-                // O "você tem" do market não atualiza: a confirmação vem da quantidade no chip
-                if (!(await aguardar(() => qtdAtual() > atual, 6000, 200))) {
-                    if (jogo.sessaoPausada()) break; // outra aba assumiu a sessão no meio da compra
-                    const mensagem = mensagensVisiveisDoJogo();
-                    console.warn(
-                        `[Bot Pokeidle] Compra não confirmada: ${quantidade}x ${nome} (estoque ${atual}, mínimo ${minimo}).` +
-                        (mensagem ? ` Mensagem do jogo: "${mensagem}"` : ' O jogo não mostrou mensagem.')
-                    );
-                    break;
-                }
-            }
-        } finally {
-            await jogo.fecharModal();
+            console.warn(`[Bot Pokeidle] Compra de ${quantidade}x ${nome} recusada ("${erro.texto}"); tentando ${tentativa}.`);
         }
     }
 
